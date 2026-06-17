@@ -1,0 +1,255 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== USER & AUTH ====================
+
+model User {
+  id            String          @id @default(cuid())
+  email         String          @unique
+  passwordHash  String
+  name          String?
+  avatar        String?
+  isActive      Boolean         @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  
+  settings      UserSettings?
+  journals      Journal[]
+  reminders     Reminder[]
+  sessions      Session[]
+  
+  @@index([email])
+  @@index([isActive])
+}
+
+model UserSettings {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  defaultPaper    String    @default("cream_aged")
+  defaultPen      String    @default("fountain_black")
+  handwritingFont String    @default("messy_morning")
+  
+  theme           String    @default("light")
+  language        String    @default("en")
+  timezone        String    @default("UTC")
+  
+  emailReminders  Boolean   @default(true)
+  pushReminders   Boolean   @default(false)
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model Session {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token         String    @unique
+  expiresAt     DateTime
+  ipAddress     String?
+  userAgent     String?
+  isRevoked     Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  
+  @@index([token])
+  @@index([expiresAt])
+}
+
+// ==================== JOURNAL CORE ====================
+
+model Journal {
+  id            String          @id @default(cuid())
+  userId        String
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name          String
+  type          JournalType
+  coverColor    String          @default("#8B7355")
+  coverImage    String?
+  description   String?         @db.Text
+  
+  isArchived    Boolean         @default(false)
+  isFavorite    Boolean         @default(false)
+  deletedAt     DateTime?
+  
+  pageCount     Int             @default(0)
+  wordCount     Int             @default(0)
+  
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  
+  pages         Page[]
+  indexEntries  JournalIndex[]
+  reminders     Reminder[]
+  
+  @@unique([userId, name])
+  @@index([userId, type])
+  @@index([userId, isArchived])
+}
+
+enum JournalType {
+  DAILY_DIARY
+  RAP_BOOK
+  FREE_THOUGHT
+  IDEA_DUMP
+  TRAVEL_LOG
+  DREAM_JOURNAL
+  TASK_JOURNAL
+  CUSTOM
+}
+
+// ==================== PAGES ====================
+
+model Page {
+  id            String          @id @default(cuid())
+  journalId     String
+  journal       Journal         @relation(fields: [journalId], references: [id], onDelete: Cascade)
+  
+  pageNumber    Int
+  date          DateTime        @default(now())
+  
+  paperType     String          @default("cream_aged")
+  paperAge      Float           @default(0)
+  
+  content       Json            @default("{}")
+  
+  isCollapsed   Boolean         @default(false)
+  collapseY     Int?
+  
+  wordCount     Int             @default(0)
+  mood          String?
+  weather       String?
+  location      String?
+  
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  
+  embeddings    EntryEmbedding?
+  reminders     Reminder[]
+  
+  @@unique([journalId, pageNumber])
+  @@index([journalId, date])
+  @@index([journalId, pageNumber])
+}
+
+model EntryEmbedding {
+  id            String    @id @default(cuid())
+  pageId        String    @unique
+  page          Page      @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  
+  embedding     Bytes
+  
+  mood          String?
+  sentiment     Float?
+  keywords      String[]
+  topics        String[]
+  summary       String?          @db.Text
+  
+  rhymes        Json?
+  bars          Json?
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  @@index([embedding])
+}
+
+// ==================== JOURNAL INDEX ====================
+
+model JournalIndex {
+  id            String    @id @default(cuid())
+  journalId     String
+  journal       Journal   @relation(fields: [journalId], references: [id], onDelete: Cascade)
+  
+  topic         String
+  startPage     Int
+  endPage       Int
+  description   String?   @db.Text
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  @@index([journalId, topic])
+}
+
+// ==================== REMINDERS ====================
+
+model Reminder {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  journalId     String?
+  journal       Journal?  @relation(fields: [journalId], references: [id])
+  pageId        String?
+  page          Page?     @relation(fields: [pageId], references: [id])
+  
+  title         String
+  description   String?   @db.Text
+  dueDate       DateTime
+  
+  revisionStage Int       @default(0)
+  lastReviewed  DateTime?
+  nextReview    DateTime?
+  reviewCount   Int       @default(0)
+  
+  repeatSchedule Json?
+  priority      Int       @default(0)
+  
+  isCompleted   Boolean   @default(false)
+  isDeleted     Boolean   @default(false)
+  completedAt   DateTime?
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  @@index([userId, dueDate])
+  @@index([userId, nextReview])
+  @@index([userId, isCompleted])
+  @@index([userId, revisionStage])
+}
+
+// ==================== IMAGES ====================
+
+model Image {
+  id            String    @id @default(cuid())
+  userId        String
+  url           String
+  key           String
+  fileName      String
+  fileSize      Int
+  mimeType      String
+  width         Int?
+  height        Int?
+  
+  isDeleted     Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  
+  @@index([userId])
+  @@index([isDeleted])
+}
+
+// ==================== AUDIT LOG ====================
+
+model AuditLog {
+  id            String    @id @default(cuid())
+  userId        String?
+  action        String
+  resource      String
+  resourceId    String?
+  changes       Json?
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime  @default(now())
+  
+  @@index([userId])
+  @@index([createdAt])
+  @@index([resource, resourceId])
+}
