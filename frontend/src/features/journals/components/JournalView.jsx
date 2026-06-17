@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom'; // ✅ added useNavigate
 import { ArrowLeft, PlusCircle, FileText } from 'lucide-react';
 import useJournalStore from '../store/journalStore';
 import usePageStore from '../../pages/store/pageStore';
 
 export default function JournalView() {
   const { journalId } = useParams();
+  const navigate = useNavigate(); // ✅ for navigation after page creation
   const { currentJournal, getJournal, generateIndex } = useJournalStore();
   const { pages, fetchPages, createPage, isLoading } = usePageStore();
   const [showIndex, setShowIndex] = useState(false);
@@ -16,7 +17,7 @@ export default function JournalView() {
       getJournal(journalId);
       fetchPages(journalId);
     }
-  }, [journalId]);
+  }, [journalId, getJournal, fetchPages]);
 
   const handleGenerateIndex = async () => {
     const entries = await generateIndex(journalId);
@@ -29,7 +30,7 @@ export default function JournalView() {
   const handleCreatePage = async () => {
     const page = await createPage(journalId);
     if (page) {
-      // Navigate to page
+      navigate(`/journals/${journalId}/pages/${page.id}`);
     }
   };
 
@@ -54,15 +55,15 @@ export default function JournalView() {
       </div>
 
       <div className="flex gap-4 mb-6">
-        <button 
+        <button
           onClick={handleCreatePage}
           className="flex items-center gap-2 bg-journal-cover text-white px-4 py-2 rounded-lg hover:bg-opacity-90 transition"
         >
           <PlusCircle size={18} /> New Page
         </button>
-        
+
         {currentJournal.type === 'RAP_BOOK' && (
-          <button 
+          <button
             onClick={handleGenerateIndex}
             className="flex items-center gap-2 bg-stone-700 text-white px-4 py-2 rounded-lg hover:bg-opacity-90 transition"
           >
@@ -89,9 +90,9 @@ export default function JournalView() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {pages.map((page) => (
-          <Link 
-            key={page.id} 
-            to={`/pages/${page.id}`}
+          <Link
+            key={page.id}
+            to={`/journals/${journalId}/pages/${page.id}`}
             className="bg-white rounded-xl shadow-page p-4 border border-stone-200 hover:shadow-journal transition"
           >
             <div className="flex items-center justify-between">

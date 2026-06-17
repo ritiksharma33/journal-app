@@ -8,6 +8,7 @@ import JournalView from './features/journals/components/JournalView';
 import Layout from './features/ui/layouts/Layout';
 import ProtectedRoute from './features/auth/components/ProtectedRoute';
 
+import PageView from './features/pages/components/PageView';
 function App() {
   const { checkAuth, isAuthenticated } = useAuthStore();
 
@@ -30,6 +31,8 @@ function App() {
           <Route index element={<Navigate to="/journals" replace />} />
           <Route path="journals" element={<JournalList />} />
           <Route path="journals/:journalId" element={<JournalView />} />
+          <Route path="journals/:journalId" element={<JournalView />} />
+<Route path="journals/:journalId/pages/:pageId" element={<PageView />} />
         </Route>
       </Routes>
     </BrowserRouter>

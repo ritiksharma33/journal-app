@@ -51,12 +51,21 @@ const useAuthStore = create((set) => ({
     }
   },
 
-  checkAuth: () => {
+  checkAuth: async () => {
     const token = localStorage.getItem('accessToken');
-    if (token) {
-      set({ isAuthenticated: true });
-    } else {
-      set({ isAuthenticated: false });
+    if (!token) {
+      set({ user: null, isAuthenticated: false });
+      return;
+    }
+    try {
+      // Fetch current user profile
+      const res = await api.get('/users/me');
+      set({ user: res.data, isAuthenticated: true });
+    } catch (error) {
+      // Token invalid or expired
+      localStorage.removeItem('accessToken');
+      localStorage.removeItem('refreshToken');
+      set({ user: null, isAuthenticated: false });
     }
   },
 }));
