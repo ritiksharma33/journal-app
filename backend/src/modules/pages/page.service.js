@@ -3,7 +3,16 @@ const prisma = new PrismaClient();
 const { createError } = require('../../utils/errorFactory');
 
 class PageService {
-  async createPage(journalId, data) {
+  async createPage(journalId, userId, data) {
+    // Verify journal exists and belongs to user
+    const journal = await prisma.journal.findFirst({
+      where: { id: journalId, userId, deletedAt: null }
+    });
+
+    if (!journal) {
+      throw createError('NOT_FOUND', 'Journal not found');
+    }
+
     // Get last page number
     const lastPage = await prisma.page.findFirst({
       where: { journalId },
@@ -12,55 +21,71 @@ class PageService {
 
     const pageNumber = lastPage ? lastPage.pageNumber + 1 : 1;
 
-    return prisma.page.create({
+    const page = await prisma.page.create({
       data: {
         journalId,
         pageNumber,
-        date: data.date || new Date(),
+        date: data.date ? new Date(data.date) : new Date(),
         paperType: data.paperType || 'cream_aged',
         content: data.content || { blocks: [] },
         mood: data.mood,
         weather: data.weather,
-        location: data.location
+        location: data.location,
+        isCollapsed: data.isCollapsed || false
       }
     });
+
+    // Update journal page count
+    await prisma.journal.update({
+      where: { id: journalId },
+      data: { pageCount: { increment: 1 } }
+    });
+
+    return page;
   }
 
-  async getPages(journalId, options = {}) {
+  async getPages(journalId, userId, options = {}) {
     const { limit = 50, offset = 0, fromDate, toDate, pageNumber } = options;
 
-    const where = {
-      journalId,
-      journal: { deletedAt: null }
-    };
+    // Verify journal exists and belongs to user
+    const journal = await prisma.journal.findFirst({
+      where: { id: journalId, userId, deletedAt: null }
+    });
+
+    if (!journal) {
+      throw createError('NOT_FOUND', 'Journal not found');
+    }
+
+    const where = { journalId };
 
     if (fromDate) where.date = { gte: new Date(fromDate) };
     if (toDate) where.date = { lte: new Date(toDate) };
     if (pageNumber) where.pageNumber = parseInt(pageNumber);
 
-    const pages = await prisma.page.findMany({
-      where,
-      orderBy: { pageNumber: 'asc' },
-      skip: parseInt(offset),
-      take: parseInt(limit),
-      select: {
-        id: true,
-        pageNumber: true,
-        date: true,
-        paperType: true,
-        content: true,
-        isCollapsed: true,
-        collapseY: true,
-        mood: true,
-        weather: true,
-        location: true,
-        wordCount: true,
-        createdAt: true,
-        updatedAt: true
-      }
-    });
-
-    const total = await prisma.page.count({ where });
+    const [pages, total] = await Promise.all([
+      prisma.page.findMany({
+        where,
+        orderBy: { pageNumber: 'asc' },
+        skip: parseInt(offset),
+        take: parseInt(limit),
+        select: {
+          id: true,
+          pageNumber: true,
+          date: true,
+          paperType: true,
+          content: true,
+          isCollapsed: true,
+          collapseY: true,
+          mood: true,
+          weather: true,
+          location: true,
+          wordCount: true,
+          createdAt: true,
+          updatedAt: true
+        }
+      }),
+      prisma.page.count({ where })
+    ]);
 
     return {
       pages,
@@ -113,8 +138,7 @@ class PageService {
     return page;
   }
 
-  async updatePageContent(pageId, content, userId) {
-    // Verify ownership
+  async updatePageContent(pageId, userId, content) {
     const page = await prisma.page.findFirst({
       where: {
         id: pageId,
@@ -139,7 +163,7 @@ class PageService {
     });
   }
 
-  async updatePageState(pageId, data, userId) {
+  async updatePageMetadata(pageId, userId, data) {
     const page = await prisma.page.findFirst({
       where: {
         id: pageId,
@@ -154,6 +178,7 @@ class PageService {
     return prisma.page.update({
       where: { id: pageId },
       data: {
+        paperType: data.paperType,
         isCollapsed: data.isCollapsed,
         collapseY: data.collapseY,
         mood: data.mood,
@@ -176,26 +201,38 @@ class PageService {
       throw createError('NOT_FOUND', 'Page not found');
     }
 
-    // Reorder pages
+    // Reorder pages and delete in transaction
     await prisma.$transaction([
       prisma.page.delete({ where: { id: pageId } }),
       // Update page numbers for subsequent pages
       prisma.$executeRaw`
-        UPDATE pages 
+        UPDATE "Page" 
         SET page_number = page_number - 1 
         WHERE journal_id = ${page.journalId} 
         AND page_number > ${page.pageNumber}
-      `
+      `,
+      // Decrement journal page count
+      prisma.journal.update({
+        where: { id: page.journalId },
+        data: { pageCount: { decrement: 1 } }
+      })
     ]);
 
     return true;
   }
 
   async getAdjacentPage(journalId, currentPageNumber, direction, userId) {
+    const journal = await prisma.journal.findFirst({
+      where: { id: journalId, userId, deletedAt: null }
+    });
+
+    if (!journal) {
+      throw createError('NOT_FOUND', 'Journal not found');
+    }
+
     const page = await prisma.page.findFirst({
       where: {
         journalId,
-        journal: { userId, deletedAt: null },
         pageNumber: direction === 'next' 
           ? { gt: parseInt(currentPageNumber) }
           : { lt: parseInt(currentPageNumber) }
@@ -204,13 +241,21 @@ class PageService {
     });
 
     if (!page) {
-      throw createError('NOT_FOUND', 'No adjacent page found');
+      throw createError('NOT_FOUND', `No ${direction} page found`);
     }
 
     return page;
   }
 
   async getPagesByDate(journalId, date, userId) {
+    const journal = await prisma.journal.findFirst({
+      where: { id: journalId, userId, deletedAt: null }
+    });
+
+    if (!journal) {
+      throw createError('NOT_FOUND', 'Journal not found');
+    }
+
     const start = new Date(date);
     start.setHours(0, 0, 0, 0);
     const end = new Date(start);
@@ -219,13 +264,53 @@ class PageService {
     const pages = await prisma.page.findMany({
       where: {
         journalId,
-        journal: { userId, deletedAt: null },
         date: { gte: start, lte: end }
       },
       orderBy: { pageNumber: 'asc' }
     });
 
     return pages;
+  }
+
+  async copyPage(pageId, targetJournalId, userId) {
+    const sourcePage = await this.getPageById(pageId, userId);
+    
+    // Verify target journal exists
+    const targetJournal = await prisma.journal.findFirst({
+      where: { id: targetJournalId, userId, deletedAt: null }
+    });
+
+    if (!targetJournal) {
+      throw createError('NOT_FOUND', 'Target journal not found');
+    }
+
+    const lastPage = await prisma.page.findFirst({
+      where: { journalId: targetJournalId },
+      orderBy: { pageNumber: 'desc' }
+    });
+
+    const pageNumber = lastPage ? lastPage.pageNumber + 1 : 1;
+
+    const page = await prisma.page.create({
+      data: {
+        journalId: targetJournalId,
+        pageNumber,
+        date: new Date(),
+        paperType: sourcePage.paperType,
+        content: sourcePage.content,
+        mood: sourcePage.mood,
+        weather: sourcePage.weather,
+        location: sourcePage.location
+      }
+    });
+
+    // Update journal page count
+    await prisma.journal.update({
+      where: { id: targetJournalId },
+      data: { pageCount: { increment: 1 } }
+    });
+
+    return page;
   }
 
   // ====== Utility Methods ======
@@ -237,8 +322,8 @@ class PageService {
         text = content;
       } else if (content.blocks) {
         text = content.blocks
-          .filter(b => b.type === 'text')
-          .map(b => b.text)
+          .filter(b => b.type === 'text' || b.type === 'paragraph')
+          .map(b => b.text || b.content || '')
           .join(' ');
       } else if (content.text) {
         text = content.text;
@@ -249,25 +334,16 @@ class PageService {
     }
   }
 
-  async copyPage(pageId, targetJournalId, userId) {
-    const sourcePage = await this.getPageById(pageId, userId);
-    
-    const lastPage = await prisma.page.findFirst({
-      where: { journalId: targetJournalId },
-      orderBy: { pageNumber: 'desc' }
+  async getPageCount(journalId) {
+    return prisma.page.count({
+      where: { journalId }
     });
+  }
 
-    const pageNumber = lastPage ? lastPage.pageNumber + 1 : 1;
-
-    return prisma.page.create({
-      data: {
-        journalId: targetJournalId,
-        pageNumber,
-        date: new Date(),
-        paperType: sourcePage.paperType,
-        content: sourcePage.content,
-        mood: sourcePage.mood
-      }
+  async getLatestPage(journalId) {
+    return prisma.page.findFirst({
+      where: { journalId },
+      orderBy: { pageNumber: 'desc' }
     });
   }
 }

@@ -1,18 +1,38 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { createError } = require('../../utils/errorFactory');
-const { JOURNAL_TYPES, DEFAULT_JOURNAL_CONFIG } = require('./journal.types');
+const { DEFAULT_JOURNAL_CONFIG } = require('./journal.types');
 
 class JournalService {
   async createJournal(userId, data) {
+    // Validate journal type
+    const config = DEFAULT_JOURNAL_CONFIG[data.type];
+    if (data.type && !config) {
+      throw createError('VALIDATION_ERROR', 'Invalid journal type');
+    }
+
+    // Check if user already has a journal with this name
+    const existing = await prisma.journal.findFirst({
+      where: {
+        userId,
+        name: data.name,
+        deletedAt: null
+      }
+    });
+
+    if (existing) {
+      throw createError('CONFLICT', 'You already have a journal with this name');
+    }
+
+    // Create journal
     const journal = await prisma.journal.create({
       data: {
         userId,
         name: data.name,
         type: data.type || 'DAILY_DIARY',
-        coverColor: data.coverColor || DEFAULT_JOURNAL_CONFIG[data.type]?.coverColor || '#8B7355',
-        description: data.description,
-        ...this.getJournalDefaults(data.type)
+        coverColor: data.coverColor || config?.coverColor || '#8B7355',
+        coverImage: data.coverImage,
+        description: data.description
       }
     });
 
@@ -22,27 +42,19 @@ class JournalService {
     return journal;
   }
 
-  getJournalDefaults(type) {
-    const config = DEFAULT_JOURNAL_CONFIG[type];
-    if (!config) return {};
-
-    return {
-      // You can set default properties based on journal type
-    };
-  }
-
   async createInitialPage(journalId, type) {
-    const defaults = DEFAULT_JOURNAL_CONFIG[type] || {};
-
+    const config = DEFAULT_JOURNAL_CONFIG[type] || {};
+    
     return prisma.page.create({
       data: {
         journalId,
         pageNumber: 1,
         date: new Date(),
-        paperType: defaults.paperType || 'cream_aged',
+        paperType: config.paperType || 'cream_aged',
         content: {
-          type: type,
-          // Empty initial state
+          type: type || 'DAILY_DIARY',
+          blocks: [],
+          version: '1.0'
         }
       }
     });
@@ -58,33 +70,44 @@ class JournalService {
       ...(!includeArchived && { isArchived: false })
     };
 
-    const journals = await prisma.journal.findMany({
-      where,
-      orderBy: [
-        { isFavorite: 'desc' },
-        { updatedAt: 'desc' }
-      ],
-      skip: offset,
-      take: limit,
-      include: {
-        pages: {
-          orderBy: { pageNumber: 'asc' },
-          take: 1,
-          select: {
-            id: true,
-            pageNumber: true,
-            date: true,
-            content: true,
-            mood: true
+    const [journals, total] = await Promise.all([
+      prisma.journal.findMany({
+        where,
+        orderBy: [
+          { isFavorite: 'desc' },
+          { updatedAt: 'desc' }
+        ],
+        skip: parseInt(offset),
+        take: parseInt(limit),
+        include: {
+          pages: {
+            orderBy: { pageNumber: 'asc' },
+            take: 1,
+            select: {
+              id: true,
+              pageNumber: true,
+              date: true,
+              content: true,
+              mood: true
+            }
+          },
+          _count: {
+            select: { pages: true }
           }
-        },
-        _count: {
-          select: { pages: true }
         }
-      }
-    });
+      }),
+      prisma.journal.count({ where })
+    ]);
 
-    return journals;
+    return {
+      journals,
+      pagination: {
+        total,
+        limit: parseInt(limit),
+        offset: parseInt(offset),
+        hasMore: offset + journals.length < total
+      }
+    };
   }
 
   async getJournalById(userId, journalId) {
@@ -104,6 +127,8 @@ class JournalService {
             paperType: true,
             isCollapsed: true,
             mood: true,
+            weather: true,
+            location: true,
             wordCount: true
           }
         },
@@ -125,11 +150,27 @@ class JournalService {
 
   async updateJournal(userId, journalId, data) {
     const journal = await prisma.journal.findFirst({
-      where: { id: journalId, userId }
+      where: { id: journalId, userId, deletedAt: null }
     });
 
     if (!journal) {
       throw createError('NOT_FOUND', 'Journal not found');
+    }
+
+    // If name is being updated, check for duplicates
+    if (data.name && data.name !== journal.name) {
+      const existing = await prisma.journal.findFirst({
+        where: {
+          userId,
+          name: data.name,
+          deletedAt: null,
+          id: { not: journalId }
+        }
+      });
+
+      if (existing) {
+        throw createError('CONFLICT', 'You already have a journal with this name');
+      }
     }
 
     return prisma.journal.update({
@@ -137,9 +178,10 @@ class JournalService {
       data: {
         name: data.name,
         coverColor: data.coverColor,
+        coverImage: data.coverImage,
         description: data.description,
         isFavorite: data.isFavorite,
-        ...(data.isArchived && { isArchived: data.isArchived })
+        isArchived: data.isArchived
       }
     });
   }
@@ -159,133 +201,78 @@ class JournalService {
         where: { id: journalId }
       });
     } else {
-      // Soft delete
-      await prisma.journal.update({
-        where: { id: journalId },
-        data: { deletedAt: new Date() }
-      });
+      // Soft delete - also soft delete all pages
+      await prisma.$transaction([
+        prisma.journal.update({
+          where: { id: journalId },
+          data: { deletedAt: new Date() }
+        }),
+        prisma.page.updateMany({
+          where: { journalId },
+          data: { 
+            content: { deleted: true }
+          }
+        })
+      ]);
     }
 
     return true;
   }
 
-  // ====== Special Features ======
-
-  async generateIndex(journalId) {
+  async toggleFavorite(userId, journalId) {
     const journal = await prisma.journal.findFirst({
-      where: { id: journalId, type: 'RAP_BOOK' }
+      where: { id: journalId, userId, deletedAt: null }
     });
 
     if (!journal) {
-      throw createError('NOT_FOUND', 'Rap book not found or wrong type');
+      throw createError('NOT_FOUND', 'Journal not found');
     }
 
-    const pages = await prisma.page.findMany({
-      where: { journalId },
-      orderBy: { pageNumber: 'asc' },
-      select: {
-        pageNumber: true,
-        content: true,
-        date: true
-      }
+    return prisma.journal.update({
+      where: { id: journalId },
+      data: { isFavorite: !journal.isFavorite }
     });
-
-    // Extract topics from content
-    const indexEntries = [];
-    let currentTopic = null;
-    let startPage = null;
-    let topicDescriptions = [];
-
-    for (const page of pages) {
-      const content = page.content;
-      
-      // Look for topic markers in the content
-      // This could be "#Topic:" or "##" or other markers
-      const textContent = this.extractTextFromContent(content);
-      const lines = textContent.split('\n');
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('# ')) {
-          // Found a new topic
-          if (currentTopic && startPage) {
-            indexEntries.push({
-              journalId,
-              topic: currentTopic,
-              startPage,
-              endPage: page.pageNumber - 1,
-              description: topicDescriptions.join(' ').substring(0, 500)
-            });
-          }
-          currentTopic = trimmed.substring(2).trim();
-          startPage = page.pageNumber;
-          topicDescriptions = [];
-        } else if (currentTopic && trimmed.length > 0) {
-          topicDescriptions.push(trimmed);
-        }
-      }
-    }
-
-    // Add last topic
-    if (currentTopic && startPage) {
-      indexEntries.push({
-        journalId,
-        topic: currentTopic,
-        startPage,
-        endPage: pages[pages.length - 1]?.pageNumber || startPage,
-        description: topicDescriptions.join(' ').substring(0, 500)
-      });
-    }
-
-    // Clear existing index
-    await prisma.journalIndex.deleteMany({
-      where: { journalId }
-    });
-
-    // Save new index
-    if (indexEntries.length > 0) {
-      await prisma.journalIndex.createMany({
-        data: indexEntries
-      });
-    }
-
-    return indexEntries;
   }
 
-  extractTextFromContent(content) {
-    // Extract text from the complex content structure
-    // This is a simplified version
-    if (typeof content === 'string') return content;
-    if (content.text) return content.text;
-    if (content.blocks) {
-      return content.blocks
-        .filter(b => b.type === 'text')
-        .map(b => b.text)
-        .join('\n');
+  async archiveJournal(userId, journalId) {
+    const journal = await prisma.journal.findFirst({
+      where: { id: journalId, userId, deletedAt: null }
+    });
+
+    if (!journal) {
+      throw createError('NOT_FOUND', 'Journal not found');
     }
-    return '';
+
+    return prisma.journal.update({
+      where: { id: journalId },
+      data: { isArchived: !journal.isArchived }
+    });
   }
 
   async getJournalStats(userId) {
-    const stats = await prisma.$transaction([
+    const [totalJournals, totalPages, byType, wordCount] = await Promise.all([
       prisma.journal.count({ where: { userId, deletedAt: null } }),
       prisma.page.count({ 
         where: { 
-          journal: { userId },
-          journal: { deletedAt: null }
+          journal: { userId, deletedAt: null }
         } 
       }),
       prisma.journal.groupBy({
         by: ['type'],
         where: { userId, deletedAt: null },
         _count: true
+      }),
+      prisma.page.aggregate({
+        where: { journal: { userId, deletedAt: null } },
+        _sum: { wordCount: true }
       })
     ]);
 
     return {
-      totalJournals: stats[0],
-      totalPages: stats[1],
-      byType: stats[2].map(g => ({
+      totalJournals,
+      totalPages,
+      totalWords: wordCount._sum.wordCount || 0,
+      byType: byType.map(g => ({
         type: g.type,
         count: g._count
       }))
