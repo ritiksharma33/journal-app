@@ -10,7 +10,9 @@ const { logger } = require('./config/logger');
 const { errorHandler } = require('./middleware/errorHandler');
 const { requestLogger } = require('./middleware/requestLogger');
 
-// Import modules
+// ============================
+// IMPORT ALL ROUTE MODULES
+// ============================
 const authRoutes = require('./modules/auth/auth.routes');
 const userRoutes = require('./modules/users/user.routes');
 const journalRoutes = require('./modules/journals/journal.routes');
@@ -21,29 +23,31 @@ const indexRoutes = require('./modules/index/index.routes');
 const app = express();
 const prisma = new PrismaClient();
 
-// ====== Security & Middleware ======
+// ============================
+// MIDDLEWARE (Order matters!)
+// ============================
 
-// Helmet for security headers
+// 1. Security headers
 app.use(helmet());
 
-// CORS
+// 2. CORS
 app.use(cors({
   origin: process.env.CORS_ORIGIN?.split(',') || '*',
   credentials: true
 }));
 
-// Compression
+// 3. Compression
 app.use(compression());
 
-// JSON parsing
+// 4. JSON parsing (limit 10MB for images)
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Logging
+// 5. Logging
 app.use(morgan('combined', { stream: { write: message => logger.info(message.trim()) } }));
 app.use(requestLogger);
 
-// Rate limiting
+// 6. Rate limiting (global, applies to all /api routes)
 const limiter = rateLimit({
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW) * 60 * 1000 || 15 * 60 * 1000,
   max: parseInt(process.env.RATE_LIMIT_MAX) || 100,
@@ -51,8 +55,29 @@ const limiter = rateLimit({
 });
 app.use('/api', limiter);
 
-// ====== Health Check ======
+// ============================
+// PUBLIC ROUTES
+// ============================
 
+// Root route – API info
+app.get('/', (req, res) => {
+  res.json({
+    name: 'Journal App API',
+    version: '1.0.0',
+    status: 'running',
+    endpoints: {
+      health: '/health',
+      auth: '/api/auth',
+      users: '/api/users',
+      journals: '/api/journals',
+      pages: '/api/pages',
+      reminders: '/api/reminders',
+      index: '/api/index'
+    }
+  });
+});
+
+// Health check – also tests database
 app.get('/health', async (req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -70,16 +95,20 @@ app.get('/health', async (req, res) => {
   }
 });
 
-// ====== Routes ======
+// ============================
+// API ROUTES (Protected by individual route middleware)
+// ============================
 
-app.use('/api/auth', authRoutes);
-app.use('/api/users', userRoutes);
-app.use('/api/journals', journalRoutes);
-app.use('/api/pages', pageRoutes);
-app.use('/api/reminders', reminderRoutes);
-app.use('/api/index', indexRoutes);
+app.use('/api/auth', authRoutes);          // Public: register, login, refresh
+app.use('/api/users', userRoutes);         // Protected: requires authentication
+app.use('/api/journals', journalRoutes);   // Protected: requires authentication
+app.use('/api/pages', pageRoutes);         // Protected: requires authentication
+app.use('/api/reminders', reminderRoutes); // Protected: requires authentication
+app.use('/api/index', indexRoutes);        // Protected: requires authentication
 
-// ====== 404 Handler ======
+// ============================
+// 404 HANDLER
+// ============================
 
 app.use((req, res) => {
   res.status(404).json({
@@ -88,11 +117,15 @@ app.use((req, res) => {
   });
 });
 
-// ====== Global Error Handler ======
+// ============================
+// GLOBAL ERROR HANDLER
+// ============================
 
 app.use(errorHandler);
 
-// ====== Start Server ======
+// ============================
+// START SERVER
+// ============================
 
 const PORT = process.env.PORT || 5000;
 
@@ -102,7 +135,9 @@ app.listen(PORT, () => {
   logger.info(`📊 Database: ${process.env.DATABASE_URL?.split('@')[1]?.split('/')[0] || 'local'}`);
 });
 
-// ====== Graceful Shutdown ======
+// ============================
+// GRACEFUL SHUTDOWN
+// ============================
 
 process.on('SIGTERM', async () => {
   logger.info('SIGTERM signal received: closing HTTP server');
